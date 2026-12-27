@@ -1,0 +1,188 @@
+# Purple team lab: Juice Shop behind nginx + ModSecurity (DetectionOnly) with
+# Suricata watching the proxy's frontend interface, and Alloy -> Loki -> Grafana
+# collecting the evidence. See README.md.
+#
+# Image tags are pinned release versions that publish linux/arm64.
+# Never use "latest" or development builds: every trainee laptop must run the
+# same versions.
+
+name: purple-team-lab
+
+# The frontend network's addresses, defined once and used both by the network
+# itself and by the IDS (to find its capture interface and to build HOME_NET).
+# All three lab networks are in 172.30.0.0/16. If that range collides with a
+# VPN or office network, change the subnets here and under "networks:" below.
+x-frontend-subnet: &frontend-subnet 172.30.1.0/24
+x-frontend-gateway: &frontend-gateway 172.30.1.1
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # Target. Only on the internal backend network: no published port, no
+  # internet egress, no route to the observability services.
+  juice-shop:
+    image: bkimminich/juice-shop:v20.5.0
+    environment:
+      # Juice Shop disables "dangerous" challenges (XXE, RCE, SSTI) when it
+      # detects Docker. The unsafe config re-enables them. Acceptable because
+      # the container has no egress and is reachable only through the WAF.
+      NODE_ENV: unsafe
+    labels:
+      # Alloy picks up container output by this label (layer="app").
+      lab.logs: app
+    healthcheck:
+      # The image is distroless (no shell, no curl), so use node itself.
+      test:
+        - CMD
+        - /nodejs/bin/node
+        - -e
+        - "require('http').get('http://127.0.0.1:3000/rest/admin/application-version', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    networks:
+      - backend
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Reverse proxy + WAF. The only way into Juice Shop.
+  waf:
+    image: owasp/modsecurity-crs:4.25.3-nginx-lts
+    depends_on:
+      juice-shop:
+        condition: service_healthy
+    environment:
+      MODSEC_RULE_ENGINE: DetectionOnly
+      BLOCKING_PARANOIA: "1"
+      MODSEC_AUDIT_ENGINE: RelevantOnly
+      MODSEC_AUDIT_LOG: /var/log/lab/waf/audit.log
+      MODSEC_AUDIT_LOG_FORMAT: JSON
+      MODSEC_AUDIT_LOG_TYPE: Serial
+      MODSEC_AUDIT_LOG_PARTS: ABCFHZ
+      BACKEND: http://juice-shop:3000 # used by the image's own templates, which config/nginx replaces
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      # The image's own check (/usr/local/bin/healthcheck) always fails with
+      # our nginx template (curl exit 7), so check the lab's port directly.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    volumes:
+      # Our server template replaces the image's conf.d templates entirely.
+      - ./config/nginx:/etc/nginx/templates/conf.d:ro
+      - ./config/waf:/etc/modsecurity.d/lab:ro
+      - ./data/logs/waf:/var/log/lab/waf
+      - ./data/logs/nginx:/var/log/lab/nginx
+    networks:
+      - frontend
+      - backend
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Network IDS. Shares the waf container's network namespace and captures on
+  # whichever interface carries the frontend subnet (see config/suricata/start.sh).
+  # "restart: true" makes Compose restart ids whenever a Compose command
+  # restarts or recreates waf, so ids always joins the current namespace.
+  # It does not cover Docker restarting a crashed waf on its own; in that case
+  # run: docker compose restart ids
+  ids:
+    image: jasonish/suricata:8.0.9
+    network_mode: service:waf
+    depends_on:
+      waf:
+        condition: service_healthy
+        restart: true
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_NICE
+    environment:
+      # Used to pick the capture interface (see config/suricata/start.sh).
+      FRONTEND_SUBNET: *frontend-subnet
+      # Docker Desktop delivers requests from the Mac with the frontend
+      # gateway as source address, so start.sh sets HOME_NET to the frontend
+      # subnet minus the gateway. The Mac then counts as external and
+      # "$EXTERNAL_NET -> $HOME_NET" rules fire.
+      FRONTEND_GATEWAY: *frontend-gateway
+    entrypoint: ["/bin/sh", "/etc/suricata-lab/start.sh"]
+    volumes:
+      - ./config/suricata:/etc/suricata-lab:ro
+      - ./data/suricata-rules:/var/lib/suricata
+      - ./data/logs/suricata:/var/log/suricata
+    restart: unless-stopped
+    logging: *default-logging
+
+  loki:
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki-lab/loki.yaml"]
+    volumes:
+      - ./config/loki:/etc/loki-lab:ro
+      - ./data/loki:/loki
+    networks:
+      - observability
+    restart: unless-stopped
+    logging: *default-logging
+
+  alloy:
+    image: grafana/alloy:v1.23.0
+    command:
+      - run
+      - --server.http.listen-addr=127.0.0.1:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    depends_on:
+      - loki
+    volumes:
+      - ./config/alloy:/etc/alloy:ro
+      - ./data/alloy:/var/lib/alloy/data
+      - ./data/logs:/var/log/lab:ro
+      # Trade-off: the socket gives Alloy full control of the Docker engine.
+      # See docs/docker-socket.md. ":ro" does NOT limit the API.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - observability
+    restart: unless-stopped
+    logging: *default-logging
+
+  grafana:
+    image: grafana/grafana:13.4.1-slim
+    depends_on:
+      - loki
+    environment:
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./config/grafana/dashboards:/etc/grafana/dashboards:ro
+      - ./data/grafana:/var/lib/grafana
+    networks:
+      - observability
+    restart: unless-stopped
+    logging: *default-logging
+
+networks:
+  frontend:
+    ipam:
+      config:
+        - subnet: *frontend-subnet
+          gateway: *frontend-gateway
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.2.0/24
+  observability:
+    ipam:
+      config:
+        - subnet: 172.30.3.0/24

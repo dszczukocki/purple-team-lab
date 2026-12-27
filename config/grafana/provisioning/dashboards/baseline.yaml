@@ -1,0 +1,14 @@
+apiVersion: 1
+
+# Factory baseline dashboards. Read-only in the UI: copy one ("Save as") to
+# get an editable version.
+providers:
+  - name: baseline
+    orgId: 1
+    folder: Baseline
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards/baseline

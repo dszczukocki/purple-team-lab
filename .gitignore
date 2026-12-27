@@ -1,0 +1,10 @@
+# Lab runtime state (logs, Loki, Grafana DB, rule cache). See docs/persistence-and-reset.md.
+.env
+.env.*
+/data/*
+!/data/.gitkeep
+# Trainee scratch files (attack payloads, continue codes, Sigma drafts). See docs.
+/scratch/
+.idea/*
+*.iml
+openspec/

@@ -1,0 +1,15 @@
+%YAML 1.1
+---
+# Included on top of the lab's Suricata config (see start.sh).
+#
+# An included file REPLACES whole top-level sections of the main config, so
+# only put complete sections here. (HOME_NET lives inside "vars", which also
+# holds EXTERNAL_NET and the port groups; start.sh sets it in a copy of the
+# main config instead.)
+#
+# ET Open first, then the trainee's local rules. Listing rule files here,
+# rather than with -s on the command line, keeps live rule reload working
+# (Suricata refuses "reload-rules" when -s or -S was used).
+rule-files:
+  - suricata.rules
+  - /etc/suricata-lab/local.rules

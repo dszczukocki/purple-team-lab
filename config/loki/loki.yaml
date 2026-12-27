@@ -1,0 +1,62 @@
+# Single-instance Loki for one trainee. Filesystem storage in data/loki.
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  replication_factor: 1
+  storage:
+    # Used by the classic storage client.
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+    # Used only when storage_config.use_thanos_objstore is true (off in Loki
+    # 3.7, on in Loki development builds). Kept so an upgrade does not make
+    # Loki write to the container's root directory ("mkdir /fake").
+    object_store:
+      filesystem:
+        dir: /loki/store
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+# Modest limits so a ZAP active scan cannot fill the laptop's disk.
+limits_config:
+  retention_period: 168h
+  ingestion_rate_mb: 8
+  ingestion_burst_size_mb: 16
+  per_stream_rate_limit: 8MB
+  per_stream_rate_limit_burst: 16MB
+  max_line_size: 256KB
+  max_line_size_truncate: true
+  reject_old_samples: true
+  reject_old_samples_max_age: 168h
+
+ingester:
+  wal:
+    # Loki throttles writes when the disk holding /loki (here: the Mac's own
+    # disk, through the bind mount) is more than 90% full by default. Laptop
+    # disks are often that full, so only stop writing when it is nearly full.
+    disk_full_threshold: 0.99
+
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+
+analytics:
+  reporting_enabled: false

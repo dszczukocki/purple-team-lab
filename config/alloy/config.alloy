@@ -1,0 +1,92 @@
+// Purple team lab log pipeline: lab log files + Juice Shop output -> Loki.
+//
+// Every stream carries a "layer" label:
+//   waf    ModSecurity. log="audit": JSON audit log, one entry per transaction.
+//                       log="error": nginx error log, one line per matched rule.
+//   access nginx JSON access log, one entry per request.
+//   ids    Suricata eve.json, with an extra "event_type" label (alert, http, flow, ...).
+//   app    Juice Shop container output (read through the Docker socket).
+//
+// Apply changes with: docker compose restart alloy
+// File positions are kept in data/alloy, so a restart does not re-send old lines.
+
+// ---- WAF and access log files -------------------------------------------
+
+local.file_match "proxy" {
+  path_targets = [
+    {"__path__" = "/var/log/lab/waf/audit.log", "layer" = "waf", "log" = "audit"},
+    {"__path__" = "/var/log/lab/waf/error.log", "layer" = "waf", "log" = "error"},
+    {"__path__" = "/var/log/lab/nginx/access.log", "layer" = "access"},
+  ]
+  sync_period = "5s"
+}
+
+loki.source.file "proxy" {
+  targets    = local.file_match.proxy.targets
+  forward_to = [loki.write.default.receiver]
+}
+
+// ---- Suricata ---------------------------------------------------------------
+
+local.file_match "ids" {
+  path_targets = [
+    {"__path__" = "/var/log/lab/suricata/eve.json", "layer" = "ids"},
+  ]
+  sync_period = "5s"
+}
+
+loki.source.file "ids" {
+  targets    = local.file_match.ids.targets
+  forward_to = [loki.process.ids.receiver]
+}
+
+loki.process "ids" {
+  stage.json {
+    expressions = {event_type = "event_type"}
+  }
+
+  // Engine statistics are noise for detection work.
+  stage.drop {
+    source = "event_type"
+    value  = "stats"
+  }
+
+  stage.labels {
+    values = {event_type = ""}
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+// ---- Juice Shop container output -------------------------------------------
+
+discovery.docker "app" {
+  host = "unix:///var/run/docker.sock"
+
+  filter {
+    name   = "label"
+    values = ["lab.logs=app"]
+  }
+}
+
+loki.source.docker "app" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.docker.app.targets
+  labels     = {"layer" = "app"}
+  forward_to = [loki.process.app.receiver]
+}
+
+loki.process "app" {
+  // Juice Shop colours its console output.
+  stage.decolorize {}
+
+  forward_to = [loki.write.default.receiver]
+}
+
+// ---- Output ---------------------------------------------------------------------
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

@@ -1,0 +1,9 @@
+# Trainee Suricata rules, loaded in addition to ET Open.
+#
+# - Use SIDs 1000000-1999999 (reserved for local rules).
+# - Traffic from your Mac is $EXTERNAL_NET, the proxy is $HOME_NET.
+# - Apply changes with: scripts/reload-ids.sh
+#
+# How-to: docs/how-to/add-ids-rule.md
+
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"LAB test marker in URI"; flow:established,to_server; http.uri; content:"lab-ids-test"; classtype:misc-activity; sid:1000001; rev:1;)

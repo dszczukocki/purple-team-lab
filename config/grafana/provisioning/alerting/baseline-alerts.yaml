@@ -1,0 +1,114 @@
+# Factory baseline alert rules. Provisioned from this file, so they are
+# read-only in the Grafana UI. To experiment, use "Duplicate" in the UI to get
+# an editable copy. Put your own file-based rules in a separate file in this
+# directory (see docs/how-to/add-alert.md); don't edit this one.
+#
+# Evaluation: every 1m over the last 5m. An alert fires on the first
+# evaluation after the WAF event reaches Loki, so expect about 1-2 minutes.
+#
+# These rules deliberately cover only signature-friendly attacks
+# (see docs/coverage-guide.md). Each one counts CRS rule matches from the
+# nginx/ModSecurity error log (layer="waf", log="error").
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: baseline
+    folder: Baseline
+    interval: 1m
+    rules:
+      - uid: baseline-sqli
+        title: "Baseline: SQL injection (WAF)"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: loki
+            model:
+              refId: A
+              editorMode: code
+              queryType: instant
+              # CRS 942xxx = REQUEST-942-APPLICATION-ATTACK-SQLI
+              expr: >-
+                sum(count_over_time({layer="waf", log="error"} |= "ModSecurity:" |~ `\[id "942[0-9]+"\]` [5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: The WAF matched OWASP CRS SQL injection rules (942xxx) in the last 5 minutes.
+          description: >-
+            Look at the "Top WAF rules" panel of the baseline dashboard, or query
+            {layer="waf", log="error"} |~ `\[id "942[0-9]+"\]` in Explore.
+        labels:
+          severity: high
+          origin: baseline
+          attack_class: sqli
+
+      - uid: baseline-xss
+        title: "Baseline: Cross-site scripting (WAF)"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: loki
+            model:
+              refId: A
+              editorMode: code
+              queryType: instant
+              # CRS 941xxx = REQUEST-941-APPLICATION-ATTACK-XSS
+              expr: >-
+                sum(count_over_time({layer="waf", log="error"} |= "ModSecurity:" |~ `\[id "941[0-9]+"\]` [5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: The WAF matched OWASP CRS XSS rules (941xxx) in the last 5 minutes.
+          description: >-
+            Look at the "Top WAF rules" panel of the baseline dashboard, or query
+            {layer="waf", log="error"} |~ `\[id "941[0-9]+"\]` in Explore.
+        labels:
+          severity: high
+          origin: baseline
+          attack_class: xss
